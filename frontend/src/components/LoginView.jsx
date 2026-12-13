@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { 
   Lock, Key, AlertCircle, ShieldCheck, UserCheck, Loader2
 } from 'lucide-react';
+import PasswordInput from './PasswordInput';
 
 export default function LoginView({ onLoginSuccess }) {
   const [loginMode, setLoginMode] = useState('simtik'); // 'simtik' | 'pin'
@@ -141,11 +142,11 @@ export default function LoginView({ onLoginSuccess }) {
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Password SIMTIK
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
+                  autoComplete="current-password"
                   className="w-full bg-slate-50/80 border border-slate-200 focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 outline-none transition-all min-h-[42px]"
                 />
               </div>
@@ -170,8 +171,7 @@ export default function LoginView({ onLoginSuccess }) {
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Password / PIN Master
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   value={pin}
                   onChange={(e) => setPin(e.target.value)}
                   placeholder="Masukkan kode otorisasi PIN…"

@@ -1,18 +1,23 @@
 """
-Modul Otentikasi SIMTIK UMPO (Reverse Login)
-Menghubungkan otentikasi login mahasiswa langsung ke portal SIMTIK UMPO
-https://simtik.umpo.ac.id/apps/action/login.user.php
+Modul Otentikasi Mahasiswa SIMAK UMPO (REST API v1)
+Menghubungkan otentikasi login mahasiswa ke REST API resmi SIMAK UMPO:
+POST https://srv.simakumpo.com/v1/auth/login/mhs
 """
 
 import logging
+import os
 import re
+import time
 import requests
 
 logger = logging.getLogger("simtik_auth")
 logging.basicConfig(level=logging.INFO)
 
-SIMTIK_BASE_URL = "https://simtik.umpo.ac.id"
-SIMTIK_LOGIN_ACTION = "https://simtik.umpo.ac.id/apps/action/login.user.php"
+SIMAK_BASE_URL = os.getenv("SIMAK_BASE_URL", "https://srv.simakumpo.com").rstrip("/")
+SIMAK_LOGIN_URL = f"{SIMAK_BASE_URL}/v1/auth/login/mhs"
+SIMAK_USER_URL = f"{SIMAK_BASE_URL}/v1/auth/user"
+SIMAK_LOGOUT_URL = f"{SIMAK_BASE_URL}/v1/auth/logout"
+SIMAK_CLIENT_ID = os.getenv("SIMAK_CLIENT_ID", "lab_umpo_ai").strip() or "lab_umpo_ai"
 
 # Kebijakan Prodi Lab AI UMPO:
 # Hanya mahasiswa Teknik Informatika (S1) yang diizinkan masuk.
@@ -27,87 +32,169 @@ def is_ti_nim(nim: str) -> bool:
     return bool(NIM_TI_REGEX.match(str(nim).strip()))
 
 
-def verify_simtik_credentials(nim: str, password: str, timeout: int = 10) -> tuple[bool, str, dict]:
+def _logout_simak_session(session: requests.Session, token: str, timeout: int = 5) -> None:
+    """Best-effort mencabut sesi SIMAK setelah verifikasi agar tidak menumpuk sesi yatim."""
+    if not token:
+        return
+    try:
+        session.post(
+            SIMAK_LOGOUT_URL,
+            headers={
+                "Accept": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+            timeout=timeout,
+        )
+    except Exception:
+        # Gagal logout SIMAK tidak menggagalkan login lokal; jangan pernah mencatat token ke log.
+        pass
+
+
+def verify_simtik_credentials(nim: str, password: str, timeout: int = 20, max_retries: int = 1) -> tuple[bool, str, dict]:
     """
-    Memverifikasi kredensial mahasiswa ke portal SIMTIK UMPO.
+    Memverifikasi kredensial mahasiswa ke REST API SIMAK UMPO.
     Returns:
         (is_valid: bool, message: str, user_data: dict)
+        Jika terjadi gangguan jaringan/timeout/server SIMAK sementara,
+        user_data berisi {"transient_error": True} (dan "rate_limited": True bila HTTP 429)
+        agar caller dapat membedakannya dari kesalahan kredensial (password/NIM salah).
     """
     nim = str(nim).strip()
     if not nim or not password:
         return False, "NIM dan Password tidak boleh kosong.", {}
 
-    session = requests.Session()
-    session.headers.update({
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-        "Referer": SIMTIK_BASE_URL + "/",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"
-    })
+    payload = {
+        "nim": nim,
+        "password": password,
+        "client_id": SIMAK_CLIENT_ID,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
 
-    try:
-        # Langkah 1: Handshake awal untuk mendapatkan Nginx challenge cookies
-        session.get(SIMTIK_BASE_URL + "/", timeout=timeout)
-        session.get(SIMTIK_BASE_URL + "/", timeout=timeout)
+    last_err_msg = "Server autentikasi SIMAK UMPO sedang tidak dapat dihubungi. Silakan coba beberapa saat lagi."
 
-        # Langkah 2: Kirim kredensial ke endpoint login SIMTIK
-        payload = {
-            "userid": nim,
-            "passwd": password,
-            "level": "mhs",
-            "lokasi_gps": "",
-            "lat_long": ""
-        }
+    for attempt in range(max_retries + 1):
+        session = requests.Session()
+        try:
+            resp = session.post(
+                SIMAK_LOGIN_URL,
+                json=payload,
+                headers=headers,
+                timeout=timeout,
+            )
 
-        resp = session.post(
-            SIMTIK_LOGIN_ACTION,
-            data=payload,
-            timeout=timeout,
-            allow_redirects=False
-        )
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
 
-        resp_text = resp.text
+            status = resp.status_code
 
-        # Langkah 3: Evaluasi respon dari SIMTIK
-        # Kasus A: Login Gagal (SweetAlert error atau teks error)
-        if "Login Gagal" in resp_text or "User tidak ditemukan" in resp_text or "Password salah" in resp_text or "icon: 'error'" in resp_text:
-            err_match = re.search(r"text:\s*['\"]([^'\"]+)['\"]", resp_text)
-            err_msg = err_match.group(1) if err_match else "NIM atau Password SIMTIK salah."
-            return False, err_msg, {}
+            # Kasus 1: HTTP 200 -> validasi kontrak minimum JSON
+            if status == 200 and isinstance(body, dict):
+                if body.get("error") is False:
+                    data_obj = body.get("data")
+                    token = data_obj.get("token") if isinstance(data_obj, dict) else None
+                    user_obj = data_obj.get("user") if isinstance(data_obj, dict) else None
 
-        # Kasus B: Login Sukses
-        is_success = False
-        if resp.status_code in [301, 302, 303]:
-            is_success = True
-        elif "Login Berhasil" in resp_text or "icon: 'success'" in resp_text or "window.location" in resp_text:
-            is_success = True
-        elif resp.status_code == 200 and "PHPSESSID" in session.cookies:
-            if "Swal.fire" in resp_text and "error" not in resp_text:
-                is_success = True
+                    if isinstance(token, str) and token.strip() and isinstance(user_obj, dict):
+                        role = str(user_obj.get("role") or "").strip().lower()
+                        # Cabut sesi SIMAK karena JupyterHub/Web Admin mengelola sesi sendiri.
+                        _logout_simak_session(session, token.strip())
 
-        if is_success:
-            user_data = {
-                "nim": nim,
-                "nama": f"Mahasiswa {nim}",
-                "level": "mhs"
-            }
-            return True, "Otentikasi SIMTIK Berhasil", user_data
+                        if role and role != "mahasiswa":
+                            logger.warning(f"SIMAK menolak NIM {nim}: role tidak sesuai ({role})")
+                            return False, "Akses ditolak: akun tidak berstatus mahasiswa.", {}
 
-        return False, "Gagal memverifikasi akun ke SIMTIK.", {}
+                        user_id = str(user_obj.get("id") or nim).strip() or nim
+                        nama = str(user_obj.get("nama") or "").strip() or f"Mahasiswa {nim}"
+                        user_data = {
+                            "nim": user_id,
+                            "nama": nama,
+                            "level": "mhs",
+                            "role": role or "mahasiswa",
+                        }
+                        return True, "Otentikasi SIMAK Berhasil", user_data
 
-    except requests.exceptions.Timeout:
-        logger.error(f"Timeout saat menghubungi SIMTIK UMPO untuk NIM {nim}")
-        return False, "Koneksi ke server SIMTIK UMPO timeout. Silakan coba beberapa saat lagi.", {}
-    except requests.exceptions.RequestException as e:
-        logger.error(f"Network error saat menghubungi SIMTIK UMPO: {e}")
-        return False, f"Terjadi kesalahan jaringan ke SIMTIK UMPO: {str(e)}", {}
-    except Exception as e:
-        logger.error(f"Internal error di verifikasi SIMTIK: {e}")
-        return False, f"Kesalahan internal sistem otentikasi: {str(e)}", {}
+                # HTTP 200 tapi error=true atau payload tidak sesuai kontrak
+                err_msg = str(body.get("message") or "NIM atau password yang Anda masukkan salah.").strip()
+                return False, err_msg, {}
+
+            # Kasus 2: Kesalahan kredensial / input / akses ditolak (jangan retry)
+            if status in (400, 401, 403, 404):
+                default_msgs = {
+                    400: "Format NIM atau input login tidak valid.",
+                    401: "NIM atau password yang Anda masukkan salah.",
+                    403: "Akses akun ditolak oleh layanan SIMAK UMPO.",
+                    404: "Akun mahasiswa tidak ditemukan di SIMAK UMPO.",
+                }
+                api_msg = str(body.get("message")).strip() if isinstance(body, dict) and body.get("message") else ""
+                return False, api_msg or default_msgs[status], {}
+
+            # Kasus 3: Rate limit (10 req/15 menit per IP+akun) -> JANGAN retry
+            if status == 429:
+                retry_after = resp.headers.get("Retry-After", "").strip() if hasattr(resp, "headers") else ""
+                msg = "Terlalu banyak percobaan login ke SIMAK UMPO. Silakan tunggu beberapa menit lalu coba lagi."
+                if retry_after:
+                    msg = f"Terlalu banyak percobaan login ke SIMAK UMPO. Coba lagi setelah {retry_after} detik."
+                logger.warning(f"SIMAK rate limit (HTTP 429) untuk NIM {nim}")
+                return False, msg, {"transient_error": True, "rate_limited": True}
+
+            # Kasus 4: Timeout upstream (408), gangguan server (5xx), atau respons non-JSON gateway
+            if status == 408 or status >= 500 or body is None:
+                last_err_msg = (
+                    f"Layanan autentikasi SIMAK UMPO sedang mengalami gangguan sementara (HTTP {status}). "
+                    "Silakan coba beberapa saat lagi."
+                )
+                if attempt < max_retries:
+                    logger.warning(
+                        f"SIMAK mengembalikan HTTP {status} untuk NIM {nim} "
+                        f"(percobaan {attempt + 1}/{max_retries + 1}), mencoba ulang..."
+                    )
+                    time.sleep(0.8)
+                    continue
+                logger.error(f"SIMAK gagal setelah {max_retries + 1} percobaan untuk NIM {nim}: HTTP {status}")
+                return False, last_err_msg, {"transient_error": True}
+
+            # Fallback status lain
+            api_msg = str(body.get("message")).strip() if isinstance(body, dict) and body.get("message") else ""
+            return False, api_msg or f"Gagal memverifikasi akun ke SIMAK (HTTP {status}).", {}
+
+        except requests.exceptions.Timeout:
+            last_err_msg = "Koneksi ke server SIMAK UMPO timeout. Silakan coba beberapa saat lagi."
+            if attempt < max_retries:
+                logger.warning(
+                    f"Timeout menghubungi SIMAK UMPO untuk NIM {nim} "
+                    f"(percobaan {attempt + 1}/{max_retries + 1}), mencoba ulang..."
+                )
+                time.sleep(0.8)
+                continue
+            logger.error(f"Timeout saat menghubungi SIMAK UMPO untuk NIM {nim}")
+            return False, last_err_msg, {"transient_error": True}
+        except requests.exceptions.RequestException as e:
+            last_err_msg = f"Terjadi kesalahan jaringan ke SIMAK UMPO: {str(e)}"
+            if attempt < max_retries:
+                logger.warning(
+                    f"Network error menghubungi SIMAK UMPO untuk NIM {nim} "
+                    f"(percobaan {attempt + 1}/{max_retries + 1}): {e}"
+                )
+                time.sleep(0.8)
+                continue
+            logger.error(f"Network error saat menghubungi SIMAK UMPO: {e}")
+            return False, last_err_msg, {"transient_error": True}
+        except Exception as e:
+            logger.error(f"Internal error di verifikasi SIMAK: {e}")
+            return False, f"Kesalahan internal sistem otentikasi: {str(e)}", {"transient_error": True}
+        finally:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+    return False, last_err_msg, {"transient_error": True}
 
 
 if __name__ == "__main__":
-    # Test lokal cepat
-    print("Testing SIMTIK Auth Module...")
-    valid, msg, data = verify_simtik_credentials("99999999", "wrongpwd")
-    print(f"Hasil Tes Dummy: valid={valid}, pesan='{msg}'")
+    print(f"SIMAK Auth Module -> {SIMAK_LOGIN_URL} (client_id={SIMAK_CLIENT_ID})")

@@ -280,7 +280,7 @@ def test_gpu_boost_rejects_level1_priority_student(client, admin_token):
     assert db.is_user_gpu_boosted(nim) is False
 
 
-def test_gpu_boost_rejects_admin_and_aslab_targets(client, admin_token):
+def test_gpu_boost_allows_admin_and_aslab_student_targets(client, admin_token):
     headers = _headers(admin_token)
     for index, role in enumerate(("admin", "aslab")):
         nim = _student(f"9900003{index}", role=role)
@@ -289,8 +289,18 @@ def test_gpu_boost_rejects_admin_and_aslab_targets(client, admin_token):
             json={"nim": nim, "hours": 1},
             headers=headers,
         )
-        assert response.status_code == 400, (role, response.text)
-        assert "admin/aslab" in response.json()["detail"].lower()
+        assert response.status_code == 200, (role, response.text)
+        assert db.is_user_gpu_boosted(nim) is True
+
+    # Akun sistem non-mahasiswa tetap ditolak.
+    db.get_or_create_user("labriset", "Riset Dosen")
+    sys_resp = client.post(
+        "/api/users/gpu-boost",
+        json={"nim": "labriset", "hours": 1},
+        headers=headers,
+    )
+    assert sys_resp.status_code == 400
+    assert "sistem" in sys_resp.json()["detail"].lower()
 
 
 def test_gpu_boost_rejects_unknown_target(client, admin_token):

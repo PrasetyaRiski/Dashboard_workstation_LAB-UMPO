@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Users, Zap, ShieldCheck, Search,
   AlertTriangle, Clock, UserCheck, UserX, KeyRound, RefreshCw,
@@ -1581,10 +1582,12 @@ export default function UnifiedUserManagement({
         </div>
       </div>
 
+      {typeof document !== 'undefined' && createPortal(
+        <>
       {/* Boost QoS Modal with 3D Depth */}
       {boostModal.isOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4">
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl shadow-warm-modal p-6 w-full max-w-md animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl shadow-warm-modal p-5 sm:p-6 w-full max-w-md max-h-[90vh] overflow-y-auto my-auto animate-in fade-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between pb-4 border-b border-[#E2E8F0]">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-[#0F172A] shadow-xs">
@@ -1609,7 +1612,7 @@ export default function UnifiedUserManagement({
                 <label className="block text-xs font-mono text-[#334155] font-semibold mb-2">
                   Durasi Hak Akses Dedicated GPU 0:
                 </label>
-                <div className="grid grid-cols-5 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {[1, 2, 4, 8, 12].map((h) => (
                     <button
                       key={h}
@@ -1669,8 +1672,8 @@ export default function UnifiedUserManagement({
 
       {/* GPU Boost Level 2 Modal */}
       {gpuBoostModal.isOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4">
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl shadow-warm-modal p-6 w-full max-w-md animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl shadow-warm-modal p-5 sm:p-6 w-full max-w-md max-h-[90vh] overflow-y-auto my-auto animate-in fade-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between pb-4 border-b border-[#E2E8F0]">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-700 shadow-xs">
@@ -1695,7 +1698,7 @@ export default function UnifiedUserManagement({
                 <label className="block text-xs font-mono text-[#334155] font-semibold mb-2">
                   Durasi GPU Boost:
                 </label>
-                <div className="grid grid-cols-6 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                   {[1, 2, 4, 8, 12].map((h) => (
                     <button
                       key={h}
@@ -1771,8 +1774,8 @@ export default function UnifiedUserManagement({
 
       {/* Reset Linux Password Modal */}
       {resetModal.isOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4">
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl shadow-warm-modal p-6 w-full max-w-sm animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl shadow-warm-modal p-5 sm:p-6 w-full max-w-sm max-h-[90vh] overflow-y-auto my-auto animate-in fade-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between pb-4 border-b border-[#E2E8F0]">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-[#0F172A] shadow-xs">
@@ -1830,8 +1833,8 @@ export default function UnifiedUserManagement({
 
       {/* Modal Ubah Nama Mahasiswa */}
       {editNameModal.isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 animate-fade-in">
-          <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-2xl w-full max-w-md overflow-hidden animate-scale-up">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto my-auto animate-scale-up">
             <div className="p-5 border-b border-[#E2E8F0] flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-[#F8FAFC] text-[#0F172A] flex items-center justify-center border border-[#E2E8F0]">
@@ -2130,6 +2133,9 @@ export default function UnifiedUserManagement({
             </form>
           </div>
         </div>
+      )}
+        </>,
+        document.body
       )}
     </div>
   );

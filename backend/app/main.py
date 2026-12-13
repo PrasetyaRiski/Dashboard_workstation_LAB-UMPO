@@ -273,8 +273,14 @@ def admin_login(req: LoginRequest, request: Request):
     if req.nim and req.password:
         is_valid, msg, user_data = verify_simtik_credentials(req.nim, req.password)
         if not is_valid:
-            _fail(msg or "Kredensial SIMTIK salah atau layanan tidak dapat dihubungi.")
-            raise HTTPException(status_code=401, detail=msg or "Kredensial SIMTIK salah atau layanan tidak dapat dihubungi.")
+            if isinstance(user_data, dict) and user_data.get("transient_error"):
+                status_code = 429 if user_data.get("rate_limited") else 503
+                raise HTTPException(
+                    status_code=status_code,
+                    detail=msg or "Layanan autentikasi SIMAK UMPO sedang mengalami gangguan sementara. Silakan coba lagi.",
+                )
+            _fail(msg or "Kredensial SIMAK salah.")
+            raise HTTPException(status_code=401, detail=msg or "Kredensial SIMAK salah.")
 
         if not is_ti_nim(req.nim):
             _fail("NIM bukan prodi Teknik Informatika")
@@ -874,7 +880,7 @@ def get_user_telemetry(
             
     from app.db import is_user_priority, is_user_gpu_boosted, get_lab_profile
     nim = clean_user[1:] if clean_user.startswith("m") and clean_user[1:].isdigit() else clean_user
-    is_priority = is_user_priority(nim)
+    is_priority = (clean_user == "labriset") or is_user_priority(nim)
     # GPU Boost Level 2 hanya berlaku untuk mahasiswa non-prioritas yang sedang di-boost.
     is_gpu_boosted = (not is_priority) and is_user_gpu_boosted(nim)
     profile = get_lab_profile()
@@ -942,6 +948,7 @@ def get_user_telemetry(
     # Selalu sinkronkan klasifikasi akses dengan status boost terkini, agar sesi
     # yang sudah berjalan tidak menampilkan GPU/VRAM yang tidak ia miliki.
     target["tier"] = default_tier
+    target["is_priority"] = is_priority
     target["gpu_assigned"] = default_gpu_assigned
     target["gpu_index"] = assigned_gpu_idx
     target["vram_limit_mb"] = default_vram_limit
@@ -1364,7 +1371,10 @@ async def auth_simtik(req: SimtikLoginRequest, session: Dict[str, Any] = Depends
     """Verifikasi NIM & Password langsung ke SIMTIK UMPO (Khusus Operator / Admin)"""
     is_valid, msg, user_data = verify_simtik_credentials(req.nim, req.password)
     if not is_valid:
-        return JSONResponse(status_code=401, content={"success": False, "message": msg})
+        status_code = 401
+        if isinstance(user_data, dict) and user_data.get("transient_error"):
+            status_code = 429 if user_data.get("rate_limited") else 503
+        return JSONResponse(status_code=status_code, content={"success": False, "message": msg})
 
     if not is_ti_nim(req.nim):
         return JSONResponse(
@@ -1422,14 +1432,18 @@ def _clamp_boost_hours(hours: int, allow_unlimited: bool = False) -> int:
     return max(1, min(value, 12))
 
 
+SYSTEM_NON_STUDENT_ACCOUNTS = {"labriset", "labadmin", "edy"}
+
+
 def _require_student(user: Optional[Dict[str, Any]], nim: str) -> Dict[str, Any]:
-    """Validasi target boost: harus ada, aktif, dan bukan akun sistem."""
+    """Validasi target boost: harus ada, aktif, dan bukan akun sistem non-mahasiswa."""
     if not user:
         raise HTTPException(status_code=404, detail=f"User NIM {nim} tidak ditemukan.")
     if not user.get("is_active"):
         raise HTTPException(status_code=400, detail=f"Akun NIM {nim} sedang diblokir/nonaktif.")
-    if user.get("is_admin") or user.get("role") in ("admin", "aslab"):
-        raise HTTPException(status_code=400, detail="Akun Admin/Aslab tidak memerlukan boost.")
+    clean_id = str(nim).strip().lower()
+    if clean_id in SYSTEM_NON_STUDENT_ACCOUNTS or clean_id.startswith("training"):
+        raise HTTPException(status_code=400, detail="Akun sistem tidak memerlukan boost.")
     return user
 
 

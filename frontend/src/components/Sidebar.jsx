@@ -5,9 +5,7 @@ import {
   RefreshCw,
   LayoutDashboard,
   Users,
-  FileText,
-  PanelLeftClose,
-  PanelLeftOpen
+  FileText
 } from 'lucide-react';
 
 export default function Sidebar({
@@ -32,29 +30,6 @@ export default function Sidebar({
 
   return (
     <>
-      {/* Collapse/Expand Toggle */}
-      <div
-        className="fixed z-50 transition-all duration-200"
-        style={{
-          top: '50%',
-          left: isOpen ? 'calc(16rem - 16px)' : '10px',
-          transform: 'translateY(-50%)',
-        }}
-      >
-        <button
-          onClick={onToggle}
-          className="flex items-center justify-center w-8 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 hover:text-slate-900 hover:border-slate-500 hover:bg-slate-50 shadow-md transition-colors"
-          title={isOpen ? 'Sembunyikan Navigasi' : 'Tampilkan Navigasi'}
-          type="button"
-          aria-label={isOpen ? 'Sembunyikan Navigasi' : 'Tampilkan Navigasi'}
-        >
-          {isOpen
-            ? <PanelLeftClose className="w-4 h-4" />
-            : <PanelLeftOpen className="w-4 h-4" />
-          }
-        </button>
-      </div>
-
       {/* Modern Cloud Console Navigation Drawer */}
       <aside
         className={`fixed inset-y-0 left-0 w-64 bg-white z-40 flex flex-col justify-between border-r border-slate-200 shadow-xs transition-transform duration-200 ${

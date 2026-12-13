@@ -298,10 +298,20 @@ def get_or_create_user(nim: str, nama: Optional[str] = None) -> Dict[str, Any]:
             cur.execute(f"SELECT * FROM users WHERE nim = {placeholder}", (nim,))
             row = cur.fetchone()
         else:
-            cur.execute(
-                f"UPDATE users SET last_login = {placeholder} WHERE nim = {placeholder}",
-                (now_str, nim)
-            )
+            existing = _row_to_user_dict(cur, row, engine)
+            existing_nama = (existing.get("nama") or "").strip()
+            clean_nama = (nama or "").strip()
+            is_generic = (not existing_nama) or (existing_nama == f"Mahasiswa {nim}")
+            if clean_nama and clean_nama != f"Mahasiswa {nim}" and is_generic:
+                cur.execute(
+                    f"UPDATE users SET last_login = {placeholder}, nama = {placeholder} WHERE nim = {placeholder}",
+                    (now_str, clean_nama, nim)
+                )
+            else:
+                cur.execute(
+                    f"UPDATE users SET last_login = {placeholder} WHERE nim = {placeholder}",
+                    (now_str, nim)
+                )
             conn.commit()
             cur.execute(f"SELECT * FROM users WHERE nim = {placeholder}", (nim,))
             row = cur.fetchone()

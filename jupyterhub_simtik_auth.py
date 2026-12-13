@@ -11,9 +11,13 @@ JupyterHub SIMTIK Authenticator & Dynamic QoS Spawner Hook (v4)
 import os
 import sys
 import pwd
+import grp
+import fcntl
+import threading
 import subprocess
 import logging
 import asyncio
+from contextlib import contextmanager
 import base64
 import hashlib
 import hmac
@@ -233,36 +237,114 @@ def username_to_nim(username: str) -> str:
     return username
 
 
+_USERADD_LOCK_PATH = "/tmp/lab_useradd.lock"
+_USERADD_THREAD_LOCK = threading.Lock()
+
+
+def _user_has_gpu_groups(username: str) -> bool:
+    """Cek cepat apakah user Linux sudah menjadi anggota grup video & render."""
+    try:
+        pw = pwd.getpwnam(username)
+    except KeyError:
+        return False
+    for gname in ("video", "render"):
+        try:
+            g = grp.getgrnam(gname)
+        except KeyError:
+            continue
+        if pw.pw_gid != g.gr_gid and username not in g.gr_mem:
+            return False
+    return True
+
+
+@contextmanager
+def _acquire_useradd_lock():
+    """Lock lintas-thread dan lintas-proses untuk serialisasi useradd/usermod."""
+    with _USERADD_THREAD_LOCK:
+        lock_file = None
+        try:
+            lock_file = open(_USERADD_LOCK_PATH, "a+")
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        except OSError as e:
+            logger.warning(f"Gagal membuka file lock {_USERADD_LOCK_PATH}: {e}")
+            lock_file = None
+        try:
+            yield
+        finally:
+            if lock_file is not None:
+                try:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    lock_file.close()
+                except OSError:
+                    pass
+
+
 def ensure_linux_user(username: str) -> bool:
+    # Fast-path: user sudah ada dan sudah tergabung di grup video & render
     try:
         pwd.getpwnam(username)
-        # Pastikan user yang sudah ada memiliki akses hardware GPU (grup video & render)
-        cmd_group = ["usermod", "-aG", "video,render", username]
-        if os.geteuid() != 0:
-            cmd_group = ["sudo", "-n"] + cmd_group
-        subprocess.run(cmd_group, check=False)
-        return True
+        if _user_has_gpu_groups(username):
+            return True
     except KeyError:
         pass
-    # useradd dengan group video dan render untuk akses hardware GPU
-    cmd = ["useradd", "-m", "-s", "/bin/bash", "-G", "video,render", username]
-    if os.geteuid() != 0:
-        cmd = ["sudo", "-n"] + cmd
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        logger.error(f"useradd {username} gagal ({res.returncode}): {res.stderr.strip()}")
-        return False
-    # Set permission home dir ke 0700 (akses pribadi saja)
-    chmod_cmd = ["chmod", "0700", f"/home/{username}"]
-    if os.geteuid() != 0:
-        chmod_cmd = ["sudo", "-n"] + chmod_cmd
-    subprocess.run(chmod_cmd)
-    
-    # Pasang otomatis symlink dataset_shared agar langsung terlihat di JupyterLab
-    ensure_dataset_shared_symlink(username)
 
-    logger.info(f"User Linux {username} berhasil dibuat dengan akses GPU (group video, render).")
-    return True
+    with _acquire_useradd_lock():
+        # Double-check di dalam lock untuk mencegah race condition antar login bersamaan
+        try:
+            pwd.getpwnam(username)
+            if not _user_has_gpu_groups(username):
+                cmd_group = ["usermod", "-aG", "video,render", username]
+                if os.geteuid() != 0:
+                    cmd_group = ["sudo", "-n"] + cmd_group
+                subprocess.run(cmd_group, check=False)
+            return True
+        except KeyError:
+            pass
+
+        # useradd dengan group video dan render + retry jika /etc/passwd atau /etc/group sedang terkunci
+        cmd = ["useradd", "-m", "-s", "/bin/bash", "-G", "video,render", username]
+        if os.geteuid() != 0:
+            cmd = ["sudo", "-n"] + cmd
+
+        created = False
+        for attempt in range(3):
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode == 0:
+                created = True
+                break
+            try:
+                pwd.getpwnam(username)
+                created = True
+                break
+            except KeyError:
+                pass
+            stderr_msg = (res.stderr or "").strip()
+            if attempt < 2:
+                logger.warning(
+                    f"useradd {username} gagal (rc={res.returncode}, percobaan {attempt + 1}/3): {stderr_msg}; mencoba ulang..."
+                )
+                time.sleep(0.5 * (attempt + 1))
+            else:
+                logger.error(f"useradd {username} gagal setelah 3 percobaan ({res.returncode}): {stderr_msg}")
+                return False
+
+        if not created:
+            return False
+
+        # Set permission home dir ke 0700 (akses pribadi saja)
+        chmod_cmd = ["chmod", "0700", f"/home/{username}"]
+        if os.geteuid() != 0:
+            chmod_cmd = ["sudo", "-n"] + chmod_cmd
+        subprocess.run(chmod_cmd, check=False)
+
+        # Pasang otomatis symlink dataset_shared agar langsung terlihat di JupyterLab
+        ensure_dataset_shared_symlink(username)
+
+        logger.info(f"User Linux {username} berhasil dibuat dengan akses GPU (group video, render).")
+        return True
 
 
 def ensure_dataset_shared_symlink(username: str) -> None:
@@ -368,7 +450,14 @@ class SimtikAuthenticator(Authenticator):
             from app.simtik_auth import verify_simtik_credentials, is_ti_nim
             is_valid, msg, user_data = await asyncio.to_thread(verify_simtik_credentials, nim, password)
             if not is_valid:
-                logger.warning(f"SIMTIK menolak NIM {nim}: {msg}")
+                logger.warning(f"SIMAK menolak NIM {nim}: {msg}")
+                if isinstance(user_data, dict) and user_data.get("transient_error"):
+                    err_code = 429 if user_data.get("rate_limited") else 503
+                    raise tornado.web.HTTPError(
+                        err_code,
+                        reason=msg or "Server SIMAK UMPO sedang tidak dapat dihubungi. Silakan coba beberapa saat lagi.",
+                        log_message=f"SIMAK transient error ({err_code}) untuk NIM {nim}: {msg}",
+                    )
                 return None
 
             # =========================================================
@@ -431,8 +520,13 @@ class SimtikAuthenticator(Authenticator):
                 logger.warning(f"Error set_user_active_session: {e}")
 
             # Pastikan user Linux lokal tersedia untuk SystemdSpawner
-            if not ensure_linux_user(linux_user):
-                return None
+            ok_linux = await asyncio.to_thread(ensure_linux_user, linux_user)
+            if not ok_linux:
+                raise tornado.web.HTTPError(
+                    503,
+                    reason="Gagal menyiapkan akun sesi di server (sedang sibuk). Silakan coba login ulang beberapa saat lagi.",
+                    log_message=f"ensure_linux_user gagal untuk {linux_user}",
+                )
 
             logger.info(f"Login SIMTIK sukses: NIM {nim} -> {linux_user} (IP: {client_ip})")
             return linux_user
@@ -726,14 +820,13 @@ def simtik_post_stop_hook(spawner):
         logger.warning(f"Error pada simtik_post_stop_hook untuk {spawner.user.name}: {e}")
 
 
-# Pastikan Spawner dan SystemdSpawner tidak menampilkan form pilihan profil (login langsung)
+# Pastikan Spawner dan SystemdSpawner tidak menampilkan form pilihan profil (login langsung).
+# Catatan: Jangan set options_from_form = None karena JupyterHub tetap memanggilnya saat URL memiliki query args.
 try:
     from jupyterhub.spawner import Spawner
     Spawner.options_form = None
-    Spawner.options_from_form = None
     from systemdspawner import SystemdSpawner
     SystemdSpawner.options_form = None
-    SystemdSpawner.options_from_form = None
     logger.info("Spawner & SystemdSpawner options_form dinonaktifkan (login langsung tanpa pilihan profil).")
 except Exception as _e:
     pass
@@ -960,11 +1053,11 @@ class MiraiGridSSOHandler(BaseHandler):
             logger.warning(f"[SSO] Sinkronisasi DB gagal (diabaikan): {exc}")
             set_user_active_session = None
 
-        if not ensure_linux_user(linux_user):
+        if not await asyncio.to_thread(ensure_linux_user, linux_user):
             return self._json_error(
-                500,
+                503,
                 "linux_user_provision_failed",
-                "Gagal menyiapkan akun Linux untuk pengguna.",
+                "Gagal menyiapkan akun Linux untuk pengguna (server sedang sibuk). Silakan coba lagi.",
             )
 
         if set_user_active_session:
